@@ -592,7 +592,7 @@ document.addEventListener('submit',async e=>{
     if(x.pwdH){const h=await hashPw(x.login,p);if(h&&h===x.pwdH){m=x;break}}
   }
   if(!m){toast('Identifiant ou mot de passe incorrect');return}
-  S.user={login:m.login,nom:m.nom,role:m.role};saveSession();S.view='home';S.day=todayStr();subscribe();render();
+  S.user={login:m.login,nom:m.nom,role:m.role};saveSession();S.view='home';S.day=DL.day||todayStr();subscribe();render();
 });
 
 /* ---------- écran toujours allumé pour le bénévole du bar ---------- */
@@ -610,11 +610,12 @@ async function gardeEcran(){
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')gardeEcran()});
 
 /* ---------- démarrage ---------- */
+const DL=(()=>{const h=location.hash+location.search,j=/[#?&]jour=(\d{4}-\d{2}-\d{2})/.exec(h),v=/[#?&]vue=(\w+)/.exec(h);return{day:j?j[1]:null,vue:v?v[1]:null}})();
 (async function(){
   S.user=loadSession();
   render();
   await chargerMembres();
-  if(S.user){const m=(S.membres||[]).find(x=>x.login===S.user.login);if(m)S.user={login:m.login,nom:m.nom,role:m.role};subscribe()}
+  if(S.user){const m=(S.membres||[]).find(x=>x.login===S.user.login);if(m)S.user={login:m.login,nom:m.nom,role:m.role};if(DL.day)S.day=DL.day;if(DL.vue==='reglages'&&isStaff())S.view='reglages';subscribe()}
   render();
   setInterval(()=>{ // changement de jour après minuit
     if(S.user&&!isStaff()&&S.day!==todayStr())setDay(todayStr())},60000);
