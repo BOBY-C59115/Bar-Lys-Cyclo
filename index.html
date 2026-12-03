@@ -131,15 +131,19 @@ const MODES={especes:'Espèces',cb:'CB',autre:'Autre'};
 const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
 
 /* ---------- état ---------- */
-const S={user:null,day:todayStr(),jour:null,jourOk:false,produits:null,membres:null,membresInfo:'',cart:{},guest:null,view:'home',tab:'todo',statDay:null,statData:null,seen:null,lastStat:{}};
-let refJour=null, refProd=null;
+const S={user:null,day:todayStr(),jour:null,jourOk:false,produits:null,membres:null,membresInfo:'',cart:{},guest:null,view:'home',tab:'todo',statDay:null,statData:null,seen:null,lastStat:{},plan:{},closedAg:false};
+let refJour=null, refProd=null, refSl=null, refSt=null;
 
 function saveSession(){try{localStorage.setItem('barlc_user',JSON.stringify(S.user))}catch(e){}}
 function loadSession(){try{return JSON.parse(localStorage.getItem('barlc_user')||'null')}catch(e){return null}}
 function isStaff(){return S.user&&(S.user.role==='admin'||S.user.role==='superviseur')}
 function isResp(){const r=S.jour&&S.jour.responsable;return !!(r&&S.user&&r.login===S.user.login)}
 function canServe(){return isResp()||isStaff()}
-function jourOuvert(){return !!(S.jour&&S.jour.ouvert)}
+/* Le bar suit l'Agenda : un jour avec au moins un bénévole inscrit dans l'Agenda est ouvert automatiquement (sauf s'il y est marqué fermé). Un admin peut forcer l'ouverture ou la fermeture ici. */
+function planLogins(){const p=S.plan||{};return [p.b1,p.b2].filter(Boolean).map(id=>{const m=(S.membres||[]).find(x=>x.id===id||x.login===id);return {login:m?m.login:id,nom:m?m.nom:id}})}
+function prevusLogins(){return [...Object.keys((S.jour&&S.jour.benevoles)||{}),...planLogins().map(x=>x.login)]}
+function ouvertEff(){const j=S.jour||{};if(j.ouvert===true)return true;if(S.closedAg||j.ouvert===false)return false;return planLogins().length>0}
+function jourOuvert(){return ouvertEff()}
 function commandesOuvertes(){return jourOuvert()&&!!S.jour.responsable}
 function prodList(){
   const src=S.produits||DEFAULTS;
@@ -161,7 +165,7 @@ function parseMembres(val){
     const login=String(pick(v,['login','identifiant','id','user','username'])||k);
     const prenom=pick(v,['prenom']),nom=pick(v,['nom']),pseudo=pick(v,['pseudo']);
     const role=norm(pick(v,['role','profil','statut','type','droits'])||'');
-    out.push({login,pwd:pwd==null?null:String(pwd),pwdH,pseudo:pseudo||'',tel:String(pick(v,['tel','telephone'])||''),role:/admin/.test(role)?'admin':/superv/.test(role)?'superviseur':'membre',
+    out.push({id:String(k),login,pwd:pwd==null?null:String(pwd),pwdH,pseudo:pseudo||'',tel:String(pick(v,['tel','telephone'])||''),role:/admin/.test(role)?'admin':/superv/.test(role)?'superviseur':'membre',
       nom:(prenom||nom)?[prenom,nom].filter(Boolean).join(' '):(pseudo||login)});
   }
   return out;
@@ -199,6 +203,9 @@ function subscribe(){
   if(refJour)refJour.off();
   S.jourOk=false;S.seen=null;S.lastStat={};
   refJour=db.ref(`${R}/jours/${S.day}`);
+  if(refSl)refSl.off();if(refSt)refSt.off();
+  refSl=db.ref(`bar/slots/${S.day}`);refSl.on('value',s=>{S.plan=s.val()||{};if(S.user)render()},()=>{});
+  refSt=db.ref(`bar/status/${S.day}`);refSt.on('value',s=>{S.closedAg=s.val()===false;if(S.user)render()},()=>{});
   refJour.on('value',s=>{
     const prev=S.jour;S.jour=s.val()||{};
     notifier(prev);S.jourOk=true;render();
@@ -229,7 +236,7 @@ function bip(){
 }
 let tt=null;
 function toast(m){const t=document.createElement('div');t.className='toast';t.textContent=m;document.body.appendChild(t);clearTimeout(tt);setTimeout(()=>t.remove(),3500)}
-function setDay(d){S.day=d;S.jour=null;subscribe()}
+function setDay(d){S.day=d;S.jour=null;S.plan={};S.closedAg=false;subscribe()}
 
 /* ---------- rendu ---------- */
 function render(){
@@ -264,16 +271,20 @@ function vLogin(){
 function dayBanner(){
   const j=S.jour||{};let etat;
   if(!S.jourOk)etat=badge('…','gris');
-  else if(!j.ouvert)etat=badge('Bar fermé','gris');
+  else if(!ouvertEff())etat=badge('Bar fermé','gris');
   else if(!j.responsable)etat=badge('Ouvert – en attente du bénévole','or');
   else etat=badge('Ouvert','vert');
   return `<div class="card"><div class="row"><div><b>${esc(frDate(S.day))}</b><div class="muted">${j.banquet?'🥂 Jour de banquet – alcools disponibles':''}</div>
-  ${j.responsable?`<div class="muted">Bar tenu par <b>${esc(j.responsable.nom)}</b></div>`:''}</div>${etat}</div></div>`;
+  ${j.responsable?`<div class="muted">Bar tenu par <b>${esc(j.responsable.nom)}</b></div>`:(planLogins().length?`<div class="muted">Bénévole${planLogins().length>1?'s':''} prévu${planLogins().length>1?'s':''} : <b>${planLogins().map(x=>esc(x.nom)).join(' et ')}</b></div>`:'')}</div>${etat}</div></div>`;
 }
 function peutPrendre(){
-  const j=S.jour||{};if(!j.ouvert||j.responsable)return false;
-  const b=j.benevoles||{};const prevus=Object.keys(b);
+  const j=S.jour||{};if(!ouvertEff()||j.responsable)return false;
+  const prevus=prevusLogins();
   return isStaff()||prevus.length===0||prevus.includes(S.user.login);
+}
+function peutRelayer(){
+  const j=S.jour||{};if(!ouvertEff()||!j.responsable||isResp())return false;
+  return isStaff()||prevusLogins().includes(S.user.login);
 }
 function vHome(){
   const j=S.jour||{};const ok=commandesOuvertes();
@@ -281,12 +292,14 @@ function vHome(){
   t+=`<button class="tile ${ok?'go':'off'}" data-act="commander"><span class="ic">🍺</span>Commander<small>${ok?'Choisir mes boissons':'Bar pas encore ouvert'}</small></button>`;
   t+=`<button class="tile" data-act="go" data-v="mes"><span class="ic">🧾</span>Mes commandes</button>`;
   if(peutPrendre())t+=`<button class="tile go" data-act="prendre"><span class="ic">🙋</span>Je tiens le bar<small>Confirmer ma présence</small></button>`;
+  else if(peutRelayer())t+=`<button class="tile go" data-act="relais"><span class="ic">🔄</span>Prendre le relais<small>${esc(j.responsable.nom)} tient le bar</small></button>`;
   else if(isResp())t+=`<button class="tile" data-act="quitter"><span class="ic">🚪</span>Quitter le poste<small>Je ne tiens plus le bar</small></button>`;
   if(canServe())t+=`<button class="tile ${isResp()?'go':''}" data-act="go" data-v="bar"><span class="ic">🛎️</span>Écran du bar<small>Commandes à servir</small></button>`;
   if(canServe())t+=`<button class="tile" data-act="go" data-v="stats"><span class="ic">📊</span>Statistiques</button>`;
   if(isStaff())t+=`<button class="tile" data-act="go" data-v="reglages"><span class="ic">⚙️</span>Réglages<small>Jour de bar, produits</small></button>`;
   let info='';
-  if(S.jourOk&&!j.ouvert&&S.day===todayStr())info=`<div class="info">Le bar n'est pas ouvert aujourd'hui. Un administrateur ouvre le jour de bar dans « Réglages ».</div>`;
+  if(S.jourOk&&!ouvertEff()&&S.day===todayStr())info=`<div class="info">Le bar n'est pas ouvert aujourd'hui. Il s'ouvre dès qu'un bénévole s'inscrit dans l'Agenda, ou par un administrateur dans « Réglages ».</div>`;
+  else if(isResp())info=`<div class="info">✅ Vous tenez le bar. <b>Gardez cette page ouverte</b> pendant le service : les commandes arrivent ici.</div>`;
   return `<p>Bonjour <b>${esc(S.user.nom)}</b> ${S.user.role!=='membre'?badge(S.user.role,'bleu'):''}</p>${dayBanner()}${info}<div class="tiles">${t}</div>`;
 }
 
@@ -471,10 +484,11 @@ function vReglages(){
   let h=back()+`<h2 style="margin-top:0">Jour de bar</h2><div class="card">
   <label>Date</label><input type="date" value="${S.day}" data-chg="day">
   <div style="height:10px"></div>
-  ${j.ouvert?`<button class="btn ko" data-act="fermer">Fermer le bar de ce jour</button>`:`<button class="btn ok" data-act="ouvrir">Ouvrir le bar de ce jour</button>`}
-  ${j.ouvert?`<div style="height:10px"></div><button class="btn sec" data-act="banquet">${j.banquet?'🥂 Banquet : OUI – cliquer pour retirer':'🥂 Marquer ce jour comme jour de banquet'}</button>`:''}
+  ${ouvertEff()&&j.ouvert!==true?`<div class="info" style="margin-top:0">Ouvert automatiquement : un bénévole est inscrit dans l'Agenda.</div>`:''}${S.closedAg&&j.ouvert!==true?`<div class="info" style="margin-top:0">Marqué fermé dans l'Agenda.</div>`:''}
+  ${ouvertEff()?`<button class="btn ko" data-act="fermer">Fermer le bar de ce jour</button>`:`<button class="btn ok" data-act="ouvrir">Ouvrir le bar de ce jour</button>`}
+  ${ouvertEff()?`<div style="height:10px"></div><button class="btn sec" data-act="banquet">${j.banquet?'🥂 Banquet : OUI – cliquer pour retirer':'🥂 Marquer ce jour comme jour de banquet'}</button>`:''}
   </div>`;
-  if(j.ouvert){
+  if(ouvertEff()){
     h+=`<h2>Bénévoles prévus</h2><div class="card"><p class="muted">Facultatif. Si la liste est vide, n'importe quel membre peut confirmer. Si elle est remplie, seuls ces bénévoles (ou un admin) peuvent confirmer ; le premier à confirmer devient le responsable, l'autre ne reçoit pas les commandes.</p>`;
     h+=Object.entries(bn).map(([l,n])=>`<div class="row" style="margin-bottom:6px"><span>${esc(n)}</span><button class="btn sec sm" data-act="rmBen" data-l="${esc(l)}">Retirer</button></div>`).join('');
     h+=`<select id="selBen"><option value="">Ajouter un bénévole…</option>${membres.map(m=>`<option value="${esc(m.login)}">${esc(m.nom)}</option>`).join('')}</select><div style="height:8px"></div><button class="btn sec" data-act="addBen">Ajouter</button></div>`;
@@ -556,8 +570,9 @@ const ACT={
   liberer(){db.ref(`${R}/jours/${S.day}/responsable`).remove()},
   async designer(){const l=$('#selResp').value;if(!l)return;const m=S.membres.find(x=>x.login===l);
     await db.ref(`${R}/jours/${S.day}/responsable`).set({login:m.login,nom:m.nom,ts:SV.TIMESTAMP})},
-  ouvrir(){db.ref(`${R}/jours/${S.day}`).update({ouvert:true,banquet:false,ouvertPar:S.user.login})},
+  ouvrir(){db.ref(`${R}/jours/${S.day}`).update({ouvert:true,ouvertPar:S.user.login})},
   fermer(){if(confirm('Fermer le bar ? Plus aucune commande ne sera possible.'))db.ref(`${R}/jours/${S.day}`).update({ouvert:false,responsable:null})},
+  relais(){const j=S.jour||{},a=(j.responsable||{}).nom||'le bénévole en place';if(confirm(a+' tient actuellement le bar. Voulez-vous reprendre le relais ? Les commandes arriveront alors sur votre téléphone.'))db.ref(`${R}/jours/${S.day}/responsable`).set({...ME(),ts:SV.TIMESTAMP}).then(()=>toast('Vous tenez maintenant le bar.'))},
   banquet(){db.ref(`${R}/jours/${S.day}/banquet`).set(!(S.jour&&S.jour.banquet))},
   addBen(){const l=$('#selBen').value;if(!l)return;const m=S.membres.find(x=>x.login===l);db.ref(`${R}/jours/${S.day}/benevoles/${l.replace(/[.#$\[\]\/]/g,'_')}`).set(m.nom).then(()=>{})},
   rmBen(d){db.ref(`${R}/jours/${S.day}/benevoles/${d.l}`).remove()},
