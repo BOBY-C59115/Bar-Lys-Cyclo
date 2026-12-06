@@ -106,7 +106,7 @@ const R = CONFIG.racine;
 const CATS = ['Soft','Bières','Vins','Alcools','Autres'];
 const DEFAULTS = (()=>{ // issu de TARIF_BOISSONS.xlsx
   const L=[]; let o=0; const add=(cat,nom,prix,banquet)=>L.push({cat,nom,prix,banquet:!!banquet,actif:true,ordre:o++});
-  ['1/2 Vittel','Perrier','Coca','Coca Zero','Fanta','Schweppes','Jus de fruit','Oasis','Autre soft'].forEach(n=>add('Soft',n,1.5));
+  ['1/2 Vittel','Perrier','Coca','Coca Zero','Fanta orange','Fanta citron','Schweppes','Jus de fruit','Oasis','Autre soft'].forEach(n=>add('Soft',n,1.5));
   ['Desperados','Grim blonde','Grim brune','Blanche','Leffe blonde','Leffe brune','Leffe rubis','Pelforth brune','Stella'].forEach(n=>add('Bières',n,1.8));
   add('Bières','Bière du mois',3);add('Bières','Autre bière',1.8);
   ['Vin blanc','Vin rosé','Vin rouge','Vin chaud','Porto','Autre vin'].forEach(n=>add('Vins',n,1.5));
@@ -131,19 +131,15 @@ const MODES={especes:'Espèces',cb:'CB',autre:'Autre'};
 const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
 
 /* ---------- état ---------- */
-const S={user:null,day:todayStr(),jour:null,jourOk:false,produits:null,membres:null,membresInfo:'',cart:{},guest:null,view:'home',tab:'todo',statDay:null,statData:null,seen:null,lastStat:{},plan:{},closedAg:false};
-let refJour=null, refProd=null, refSl=null, refSt=null;
+const S={edit:null,extra:{},user:null,day:todayStr(),jour:null,jourOk:false,produits:null,membres:null,membresInfo:'',cart:{},guest:null,view:'home',tab:'todo',statDay:null,statData:null,seen:null,lastStat:{}};
+let refJour=null, refProd=null;
 
 function saveSession(){try{localStorage.setItem('barlc_user',JSON.stringify(S.user))}catch(e){}}
 function loadSession(){try{return JSON.parse(localStorage.getItem('barlc_user')||'null')}catch(e){return null}}
 function isStaff(){return S.user&&(S.user.role==='admin'||S.user.role==='superviseur')}
 function isResp(){const r=S.jour&&S.jour.responsable;return !!(r&&S.user&&r.login===S.user.login)}
 function canServe(){return isResp()||isStaff()}
-/* Le bar suit l'Agenda : un jour avec au moins un bénévole inscrit dans l'Agenda est ouvert automatiquement (sauf s'il y est marqué fermé). Un admin peut forcer l'ouverture ou la fermeture ici. */
-function planLogins(){const p=S.plan||{};return [p.b1,p.b2].filter(Boolean).map(id=>{const m=(S.membres||[]).find(x=>x.id===id||x.login===id);return {login:m?m.login:id,nom:m?m.nom:id}})}
-function prevusLogins(){return [...Object.keys((S.jour&&S.jour.benevoles)||{}),...planLogins().map(x=>x.login)]}
-function ouvertEff(){const j=S.jour||{};if(j.ouvert===true)return true;if(S.closedAg||j.ouvert===false)return false;return planLogins().length>0}
-function jourOuvert(){return ouvertEff()}
+function jourOuvert(){return !!(S.jour&&S.jour.ouvert)}
 function commandesOuvertes(){return jourOuvert()&&!!S.jour.responsable}
 function prodList(){
   const src=S.produits||DEFAULTS;
@@ -160,12 +156,11 @@ function parseMembres(val){
   for(const [k,v] of ent){
     if(!v||typeof v!=='object')continue;
     const pwd=pick(v,['password','motdepasse','mdp','pass','pwd','mot_de_passe','mot de passe']);
-    const pwdH=v.pwdH||null;
-    if(pwd==null&&!pwdH)continue;
+    if(pwd==null)continue;
     const login=String(pick(v,['login','identifiant','id','user','username'])||k);
     const prenom=pick(v,['prenom']),nom=pick(v,['nom']),pseudo=pick(v,['pseudo']);
     const role=norm(pick(v,['role','profil','statut','type','droits'])||'');
-    out.push({id:String(k),login,pwd:pwd==null?null:String(pwd),pwdH,pseudo:pseudo||'',tel:String(pick(v,['tel','telephone'])||''),role:/admin/.test(role)?'admin':/superv/.test(role)?'superviseur':'membre',
+    out.push({login,pwd:String(pwd),role:/admin/.test(role)?'admin':/superv/.test(role)?'superviseur':'membre',
       nom:(prenom||nom)?[prenom,nom].filter(Boolean).join(' '):(pseudo||login)});
   }
   return out;
@@ -203,9 +198,6 @@ function subscribe(){
   if(refJour)refJour.off();
   S.jourOk=false;S.seen=null;S.lastStat={};
   refJour=db.ref(`${R}/jours/${S.day}`);
-  if(refSl)refSl.off();if(refSt)refSt.off();
-  refSl=db.ref(`bar/slots/${S.day}`);refSl.on('value',s=>{S.plan=s.val()||{};if(S.user)render()},()=>{});
-  refSt=db.ref(`bar/status/${S.day}`);refSt.on('value',s=>{S.closedAg=s.val()===false;if(S.user)render()},()=>{});
   refJour.on('value',s=>{
     const prev=S.jour;S.jour=s.val()||{};
     notifier(prev);S.jourOk=true;render();
@@ -236,7 +228,7 @@ function bip(){
 }
 let tt=null;
 function toast(m){const t=document.createElement('div');t.className='toast';t.textContent=m;document.body.appendChild(t);clearTimeout(tt);setTimeout(()=>t.remove(),3500)}
-function setDay(d){S.day=d;S.jour=null;S.plan={};S.closedAg=false;subscribe()}
+function setDay(d){S.day=d;S.jour=null;subscribe()}
 
 /* ---------- rendu ---------- */
 function render(){
@@ -271,20 +263,16 @@ function vLogin(){
 function dayBanner(){
   const j=S.jour||{};let etat;
   if(!S.jourOk)etat=badge('…','gris');
-  else if(!ouvertEff())etat=badge('Bar fermé','gris');
+  else if(!j.ouvert)etat=badge('Bar fermé','gris');
   else if(!j.responsable)etat=badge('Ouvert – en attente du bénévole','or');
   else etat=badge('Ouvert','vert');
   return `<div class="card"><div class="row"><div><b>${esc(frDate(S.day))}</b><div class="muted">${j.banquet?'🥂 Jour de banquet – alcools disponibles':''}</div>
-  ${j.responsable?`<div class="muted">Bar tenu par <b>${esc(j.responsable.nom)}</b></div>`:(planLogins().length?`<div class="muted">Bénévole${planLogins().length>1?'s':''} prévu${planLogins().length>1?'s':''} : <b>${planLogins().map(x=>esc(x.nom)).join(' et ')}</b></div>`:'')}</div>${etat}</div></div>`;
+  ${j.responsable?`<div class="muted">Bar tenu par <b>${esc(j.responsable.nom)}</b></div>`:''}</div>${etat}</div></div>`;
 }
 function peutPrendre(){
-  const j=S.jour||{};if(!ouvertEff()||j.responsable)return false;
-  const prevus=prevusLogins();
+  const j=S.jour||{};if(!j.ouvert||j.responsable)return false;
+  const b=j.benevoles||{};const prevus=Object.keys(b);
   return isStaff()||prevus.length===0||prevus.includes(S.user.login);
-}
-function peutRelayer(){
-  const j=S.jour||{};if(!ouvertEff()||!j.responsable||isResp())return false;
-  return isStaff()||prevusLogins().includes(S.user.login);
 }
 function vHome(){
   const j=S.jour||{};const ok=commandesOuvertes();
@@ -292,14 +280,12 @@ function vHome(){
   t+=`<button class="tile ${ok?'go':'off'}" data-act="commander"><span class="ic">🍺</span>Commander<small>${ok?'Choisir mes boissons':'Bar pas encore ouvert'}</small></button>`;
   t+=`<button class="tile" data-act="go" data-v="mes"><span class="ic">🧾</span>Mes commandes</button>`;
   if(peutPrendre())t+=`<button class="tile go" data-act="prendre"><span class="ic">🙋</span>Je tiens le bar<small>Confirmer ma présence</small></button>`;
-  else if(peutRelayer())t+=`<button class="tile go" data-act="relais"><span class="ic">🔄</span>Prendre le relais<small>${esc(j.responsable.nom)} tient le bar</small></button>`;
   else if(isResp())t+=`<button class="tile" data-act="quitter"><span class="ic">🚪</span>Quitter le poste<small>Je ne tiens plus le bar</small></button>`;
   if(canServe())t+=`<button class="tile ${isResp()?'go':''}" data-act="go" data-v="bar"><span class="ic">🛎️</span>Écran du bar<small>Commandes à servir</small></button>`;
   if(canServe())t+=`<button class="tile" data-act="go" data-v="stats"><span class="ic">📊</span>Statistiques</button>`;
   if(isStaff())t+=`<button class="tile" data-act="go" data-v="reglages"><span class="ic">⚙️</span>Réglages<small>Jour de bar, produits</small></button>`;
   let info='';
-  if(S.jourOk&&!ouvertEff()&&S.day===todayStr())info=`<div class="info">Le bar n'est pas ouvert aujourd'hui. Il s'ouvre dès qu'un bénévole s'inscrit dans l'Agenda, ou par un administrateur dans « Réglages ».</div>`;
-  else if(isResp())info=`<div class="info">✅ Vous tenez le bar. <b>Gardez cette page ouverte</b> pendant le service : les commandes arrivent ici.</div>`;
+  if(S.jourOk&&!j.ouvert&&S.day===todayStr())info=`<div class="info">Le bar n'est pas ouvert aujourd'hui. Un administrateur ouvre le jour de bar dans « Réglages ».</div>`;
   return `<p>Bonjour <b>${esc(S.user.nom)}</b> ${S.user.role!=='membre'?badge(S.user.role,'bleu'):''}</p>${dayBanner()}${info}<div class="tiles">${t}</div>`;
 }
 
@@ -311,7 +297,9 @@ function emoji(p){
   for(const [r,e] of M)if(r.test(n))return e;
   return (CATM[p.cat]||{}).e||'🍽️';
 }
-function cartCount(cat){const P={};prodList().forEach(p=>P[p.id]=p);return Object.entries(S.cart).reduce((a,[id,q])=>a+(P[id]&&P[id].cat===cat?q:0),0)}
+function prodMap(){const P={};prodList().forEach(p=>P[p.id]=p);Object.entries(S.extra).forEach(([id,e])=>P[id]=e);return P}
+function resetEdit(){S.edit=null;S.extra={};S.cart={};S.guest=null;S.cat=null}
+function cartCount(cat){const P=prodMap();return Object.entries(S.cart).reduce((a,[id,q])=>a+(P[id]&&P[id].cat===cat?q:0),0)}
 function derniere(){
   if(S.guest!==null)return null;
   const c=Object.values((S.jour&&S.jour.commandes)||{}).filter(c=>c.login===S.user.login&&c.statut!=='annulee').sort((a,b)=>b.ts-a.ts);
@@ -320,15 +308,18 @@ function derniere(){
 function vCommander(){
   if(!commandesOuvertes())return back()+dayBanner()+`<div class="info">Les commandes ne sont pas possibles pour le moment : il faut que le bar soit ouvert et qu'un bénévole ait confirmé sa présence.</div>`;
   const inv=S.guest!==null;
-  let h=back()+`<h2 style="margin-top:0">${inv?'Commande invité · ':''}Que voulez-vous boire ?</h2>`;
-  if(derniere())h+=`<button class="btn sec" data-act="refaire" style="margin-bottom:12px">🔁 Refaire ma dernière commande</button>`;
+  let h=S.edit?`<button class="back" data-act="annulerEdit">← Abandonner la modification</button><div class="info"><b>Modification de la commande #${S.edit.num}</b> · ${esc(S.edit.nom)}</div>`:back();
+  h+=`<h2 style="margin-top:0">${S.edit?'Ajouter une boisson':inv?'Nouvelle commande · ':''}${S.edit?'':'Que voulez-vous boire ?'}</h2>`;
+  if(derniere()&&!S.edit)h+=`<button class="btn sec" data-act="refaire" style="margin-bottom:12px">🔁 Refaire ma dernière commande</button>`;
   h+='<div class="ctiles">';
   for(const c of CATS){
     if(!visibleProds().some(p=>p.cat===c))continue;
     const m=CATM[c],k=cartCount(c);
     h+=`<div class="ctile" role="button" style="--c:${m.c}" data-act="cat" data-c="${c}"><span class="e">${m.e}</span><span class="l">${m.l}</span>${k?`<span class="qb">${k}</span>`:''}</div>`;
   }
-  return h+'</div>';
+  h+='</div>';
+  if(canServe())h+=`<button class="btn sec" data-act="newProd" style="margin-top:14px">＋ Créer un nouveau produit</button>`;
+  return h;
 }
 function vCarte(){
   const m=CATM[S.cat]||CATM.Autres;
@@ -337,13 +328,16 @@ function vCarte(){
     const q=S.cart[p.id]||0;
     h+=`<div class="ptile ${q?'sel':''}" role="button" style="--c:${m.c}" data-act="plus" data-id="${p.id}"><span class="e">${emoji(p)}</span><span class="n">${esc(p.nom)}</span><span class="pr">${eur(p.prix)}</span>${q?`<span class="qb">${q}</span><span class="mn" data-act="moins" data-id="${p.id}">−</span>`:''}</div>`;
   }
-  return h+'</div>';
+  h+='</div>';
+  if(canServe())h+=`<button class="btn sec" data-act="newProd" style="margin-top:14px">＋ Créer un nouveau produit</button>`;
+  return h;
 }
 function vPanier(){
-  const P={};prodList().forEach(p=>P[p.id]=p);
+  const P=prodMap();
   const ids=Object.keys(S.cart).filter(id=>S.cart[id]>0&&P[id]);
-  let h=`<button class="back" data-act="go" data-v="commander">← Ajouter une boisson</button><h2 style="margin-top:0">🛒 Ma commande</h2>`;
-  if(S.guest!==null)h+=`<label>Nom de l'invité</label><input id="guestName" value="${esc(S.guest)}" placeholder="ex. Invité de Marie" style="margin-bottom:12px">`;
+  let h=`<button class="back" data-act="go" data-v="commander">← Ajouter une boisson</button><h2 style="margin-top:0">${S.edit?'✏️ Commande #'+S.edit.num:'🛒 Ma commande'}</h2>`;
+  if(S.guest!==null)h+=`<label>Nom et/ou prénom du client (facultatif)</label><input id="guestName" list="dlMembres" value="${esc(S.guest)}" placeholder="ex. Marie, ou Marie Dupont" autocomplete="off" style="margin-bottom:12px"><datalist id="dlMembres">${(S.membres||[]).map(m=>`<option value="${esc(m.nom)}">`).join('')}</datalist>`;
+  else if(S.edit)h+=`<p class="muted">Commande de <b>${esc(S.edit.nom)}</b></p>`;
   if(!ids.length)return h+`<p class="muted">Votre commande est vide.</p>`;
   for(const id of ids){const p=P[id],q=S.cart[id];
     h+=`<div class="prod"><span class="nm">${emoji(p)} ${esc(p.nom)}</span><span class="pr">${eur(p.prix*q)}</span>
@@ -352,13 +346,13 @@ function vPanier(){
   return h;
 }
 function lignesPanier(){
-  const P={};prodList().forEach(p=>P[p.id]=p);
+  const P=prodMap();
   return Object.entries(S.cart).filter(([id,q])=>q>0&&P[id]).map(([id,q])=>({n:P[id].nom,p:+P[id].prix,q}));
 }
 function majPanier(){
   const L=lignesPanier(),tot=L.reduce((a,l)=>a+l.p*l.q,0),n=L.reduce((a,l)=>a+l.q,0),pl=n>1?'s':'';
   let f='';
-  if(S.view==='panier')f=`<div class="foot"><div class="in"><div class="row" style="margin-bottom:8px"><b>${n} boisson${pl}</b><b style="font-size:22px">${eur(tot)}</b></div><button class="btn or" data-act="envoyer" ${n?'':'disabled'}>ENVOYER LA COMMANDE</button></div></div>`;
+  if(S.view==='panier')f=`<div class="foot"><div class="in"><div class="row" style="margin-bottom:8px"><b>${n} boisson${pl}</b><b style="font-size:22px">${eur(tot)}</b></div><button class="btn or" data-act="envoyer" ${n?'':'disabled'}>${S.edit?'ENREGISTRER LES MODIFICATIONS':'ENVOYER LA COMMANDE'}</button></div></div>`;
   else if(n&&(S.view==='commander'||S.view==='carte'))f=`<div class="foot"><div class="in"><button class="btn or" data-act="go" data-v="panier">🛒 ${n} boisson${pl} · ${eur(tot)} — Voir ma commande ➜</button></div></div>`;
   $('#foot').innerHTML=f;
 }
@@ -401,7 +395,7 @@ function vBar(){
   if(!isResp()&&S.jour&&S.jour.responsable)h+=`<div class="info">Vous consultez le bar de ${esc(S.jour.responsable.nom)} (accès administrateur).</div>`;
   h+=`<div class="kpis"><div class="kpi"><b>${aServir}</b>à servir</div><div class="kpi"><b>${eur(aEnc.reduce((a,c)=>a+c.total,0))}</b>à encaisser (${aEnc.length})</div></div>
   <div class="kpi" style="margin-bottom:10px"><b>${eur(ca)}</b>encaissé aujourd'hui</div>
-  <button class="btn sec" data-act="invite" style="margin-bottom:10px">＋ Commande pour un invité</button>
+  <button class="btn sec" data-act="invite" style="margin-bottom:10px">＋ Prendre une commande</button>
   <div class="tabs"><button class="${S.tab==='todo'?'on':''}" data-act="tab" data-t="todo">À traiter</button><button class="${S.tab==='done'?'on':''}" data-act="tab" data-t="done">Terminées</button><button class="${S.tab==='all'?'on':''}" data-act="tab" data-t="all">Toutes</button></div>`;
   if(!L.length)h+=`<p class="muted">Aucune commande ici.</p>`;
   for(const c of L){
@@ -411,6 +405,7 @@ function vBar(){
       if(c.statut==='envoyee')h+=`<button class="btn ok sm" data-act="servir" data-id="${c.id}">✔ Servie</button>`;
       if(!c.paiement)h+=`<button class="btn or sm" data-act="encaisser" data-id="${c.id}">💶 Encaisser</button>`;
       if(!c.paiement)h+=`<button class="btn sec sm" data-act="annulerCmd" data-id="${c.id}">Annuler</button>`;
+      if(!(c.statut==='servie'&&c.paiement))h+=`<button class="btn sec sm" data-act="modifier" data-id="${c.id}">✏️ Modifier</button>`;
       h+=`</div>`;
     }
     h+=`</div>`;
@@ -484,11 +479,10 @@ function vReglages(){
   let h=back()+`<h2 style="margin-top:0">Jour de bar</h2><div class="card">
   <label>Date</label><input type="date" value="${S.day}" data-chg="day">
   <div style="height:10px"></div>
-  ${ouvertEff()&&j.ouvert!==true?`<div class="info" style="margin-top:0">Ouvert automatiquement : un bénévole est inscrit dans l'Agenda.</div>`:''}${S.closedAg&&j.ouvert!==true?`<div class="info" style="margin-top:0">Marqué fermé dans l'Agenda.</div>`:''}
-  ${ouvertEff()?`<button class="btn ko" data-act="fermer">Fermer le bar de ce jour</button>`:`<button class="btn ok" data-act="ouvrir">Ouvrir le bar de ce jour</button>`}
-  ${ouvertEff()?`<div style="height:10px"></div><button class="btn sec" data-act="banquet">${j.banquet?'🥂 Banquet : OUI – cliquer pour retirer':'🥂 Marquer ce jour comme jour de banquet'}</button>`:''}
+  ${j.ouvert?`<button class="btn ko" data-act="fermer">Fermer le bar de ce jour</button>`:`<button class="btn ok" data-act="ouvrir">Ouvrir le bar de ce jour</button>`}
+  ${j.ouvert?`<div style="height:10px"></div><button class="btn sec" data-act="banquet">${j.banquet?'🥂 Banquet : OUI – cliquer pour retirer':'🥂 Marquer ce jour comme jour de banquet'}</button>`:''}
   </div>`;
-  if(ouvertEff()){
+  if(j.ouvert){
     h+=`<h2>Bénévoles prévus</h2><div class="card"><p class="muted">Facultatif. Si la liste est vide, n'importe quel membre peut confirmer. Si elle est remplie, seuls ces bénévoles (ou un admin) peuvent confirmer ; le premier à confirmer devient le responsable, l'autre ne reçoit pas les commandes.</p>`;
     h+=Object.entries(bn).map(([l,n])=>`<div class="row" style="margin-bottom:6px"><span>${esc(n)}</span><button class="btn sec sm" data-act="rmBen" data-l="${esc(l)}">Retirer</button></div>`).join('');
     h+=`<select id="selBen"><option value="">Ajouter un bénévole…</option>${membres.map(m=>`<option value="${esc(m.login)}">${esc(m.nom)}</option>`).join('')}</select><div style="height:8px"></div><button class="btn sec" data-act="addBen">Ajouter</button></div>`;
@@ -496,6 +490,7 @@ function vReglages(){
       :`<p class="muted">Personne n'a encore confirmé. Vous pouvez aussi désigner quelqu'un :</p><select id="selResp"><option value="">Choisir…</option>${membres.map(m=>`<option value="${esc(m.login)}">${esc(m.nom)}</option>`).join('')}</select><div style="height:8px"></div><button class="btn sec" data-act="designer">Désigner</button>`}</div>`;
   }
   h+=`<h2>Produits et prix</h2><p class="muted">Les modifications sont enregistrées dès que vous quittez la case. Un changement de prix ne modifie pas les commandes passées.</p>`;
+  if(S.produits)h+=`<button class="btn sec" data-act="suggSoft" style="margin-bottom:10px">＋ Ajouter « Fanta orange » et « Fanta citron » (1,50 €)</button>`;
   if(!S.produits)h+=`<button class="btn or" data-act="seed">Enregistrer la liste de départ (tarif)</button>`;
   else{
     for(const c of CATS){
@@ -517,11 +512,12 @@ const cmdRef=id=>db.ref(`${R}/jours/${S.day}/commandes/${id}`);
 const ME=()=>({login:S.user.login,nom:S.user.nom});
 
 const ACT={
-  go(d){S.view=d.v;
+  go(d){if(S.edit&&!['commander','carte','panier'].includes(d.v)){resetEdit()}
+    S.view=d.v;
     if(d.v==='home'&&!lignesPanier().length)S.guest=null;
     if(d.v==='stats')S.statData=null;
     render();window.scrollTo(0,0)},
-  logout(){S.user=null;try{localStorage.removeItem('barlc_user')}catch(e){};S.view='home';S.cart={};S.guest=null;if(S.day!==todayStr())setDay(todayStr());render()},
+  logout(){S.user=null;try{localStorage.removeItem('barlc_user')}catch(e){};S.view='home';S.cart={};S.guest=null;S.edit=null;S.extra={};if(S.day!==todayStr())setDay(todayStr());render()},
   setPath(){const v=($('#mpath').value||'').trim().replace(/^\/|\/$/g,'');if(!v)return;chargerMembres(v).then(render);S.membres=null;render()},
   tab(d){S.tab=d.t;render()},
   plus(d){S.cart[d.id]=(S.cart[d.id]||0)+1;render()},
@@ -530,11 +526,39 @@ const ACT={
   cat(d){S.cat=d.c;S.view='carte';render();window.scrollTo(0,0)},
   refaire(){const c=derniere();if(!c)return;const by={};visibleProds().forEach(p=>by[p.nom]=p.id);S.cart={};
     (c.items||[]).forEach(l=>{if(by[l.n])S.cart[by[l.n]]=(S.cart[by[l.n]]||0)+l.q});S.view='panier';render();window.scrollTo(0,0)},
-  invite(){S.guest='';S.cart={};S.view='commander';render()},
+  invite(){S.edit=null;S.extra={};S.guest='';S.cart={};S.view='commander';render();window.scrollTo(0,0)},
+  annulerEdit(){resetEdit();S.view='bar';render();window.scrollTo(0,0)},
+  modifier(d){
+    const c=S.jour&&S.jour.commandes&&S.jour.commandes[d.id];
+    if(!c||c.statut==='annulee'||(c.statut==='servie'&&c.paiement)){toast('Cette commande ne peut plus être modifiée');return}
+    resetEdit();S.edit={id:d.id,num:c.num,nom:c.nom};
+    const by={};visibleProds().forEach(p=>by[p.nom]=p.id);
+    (c.items||[]).forEach((l,i)=>{let id=by[l.n];if(!id){id='x'+i;S.extra[id]={id,nom:l.n,prix:l.p,cat:'Autres'}}S.cart[id]=(S.cart[id]||0)+l.q});
+    S.guest=c.login==='invite'?c.nom:null;
+    S.view='panier';render();window.scrollTo(0,0)},
+  newProd(){
+    const cat=(S.view==='carte'&&S.cat)||'Soft';
+    modal(`<h2 style="margin-top:0">Nouveau produit</h2><label>Nom</label><input id="npNom" placeholder="ex. Fanta orange"><label>Prix (€)</label><input id="npPrix" type="number" step="0.1" min="0" value="1.5"><label>Catégorie</label><select id="npCat">${CATS.map(c=>`<option ${c===cat?'selected':''}>${c}</option>`).join('')}</select><label style="display:flex;gap:6px;align-items:center"><input id="npBan" type="checkbox" style="width:auto"> Banquet seulement</label><button class="btn ok" data-act="saveProd">Créer le produit</button>`)},
+  async saveProd(){
+    const nom=$('#npNom').value.trim(),prix=parseFloat(String($('#npPrix').value).replace(',','.')),cat=$('#npCat').value;
+    if(!nom||isNaN(prix)){toast('Nom et prix obligatoires');return}
+    if(prodList().some(p=>p.cat===cat&&norm(p.nom)===norm(nom))){toast('Ce produit existe déjà');return}
+    if(!S.produits)await db.ref(`${R}/produits`).set(DEFAULTS);
+    const ordre=Math.max(0,...prodList().map(p=>p.ordre||0))+1;
+    await db.ref(`${R}/produits`).push({nom,prix,cat,banquet:$('#npBan').checked,actif:true,ordre});
+    closeModal();toast('« '+nom+' » ajouté ✔')},
+  async suggSoft(){
+    let o=Math.max(0,...prodList().map(p=>p.ordre||0));
+    for(const nom of ['Fanta orange','Fanta citron']){
+      if(prodList().some(p=>p.cat==='Soft'&&norm(p.nom)===norm(nom)))continue;
+      await db.ref(`${R}/produits`).push({nom,prix:1.5,cat:'Soft',banquet:false,actif:true,ordre:++o});
+    }
+    toast('Fanta orange et citron ajoutés ✔')},
   async envoyer(){
     const L=lignesPanier();if(!L.length)return;
     let nom=S.user.nom,login=S.user.login;
-    if(S.guest!==null){nom=(S.guest||'').trim();if(!nom){toast("Indiquez le nom de l'invité");return}login='invite'}
+    if(S.guest!==null){nom=(S.guest||'').trim()||'Client';const m=(S.membres||[]).find(x=>norm(x.nom)===norm(nom));login=m?m.login:'invite';if(m)nom=m.nom}
+    if(S.edit){await ACT.enregistrerEdit(L,nom,login);return}
     if(!commandesOuvertes()){toast("Le bar n'accepte pas de commande pour le moment");return}
     const total=Math.round(L.reduce((a,l)=>a+l.p*l.q,0)*100)/100;
     try{
@@ -544,6 +568,19 @@ const ACT={
       S.cart={};const wasGuest=S.guest!==null;S.guest=null;S.cat=null;
       toast('Commande #'+num+' envoyée ✔');S.view=wasGuest?'bar':'mes';render();
     }catch(e){toast('Échec de l\'envoi : '+e.message)}
+  },
+  async enregistrerEdit(L,nom,login){
+    const c=S.jour&&S.jour.commandes&&S.jour.commandes[S.edit.id];
+    if(!c||c.statut==='annulee'||(c.statut==='servie'&&c.paiement)){toast('Cette commande ne peut plus être modifiée');resetEdit();S.view='bar';render();return}
+    const total=Math.round(L.reduce((a,l)=>a+l.p*l.q,0)*100)/100;
+    const upd={items:L,total,ts_modif:SV.TIMESTAMP,modifiePar:S.user.login};
+    if(S.guest!==null){upd.nom=nom;upd.login=login}
+    if(c.paiement&&total!==c.total){
+      if(!confirm('Le total change : le paiement déjà noté sera effacé et à enregistrer de nouveau. Continuer ?'))return;
+      upd.paiement=null;
+    }
+    try{await cmdRef(S.edit.id).update(upd);toast('Commande #'+c.num+' modifiée ✔');resetEdit();S.view='bar';render();window.scrollTo(0,0)}
+    catch(e){toast('Échec de l\'enregistrement : '+e.message)}
   },
   annulerMa(d){const c=S.jour.commandes[d.id];if(!c||c.statut!=='envoyee'||c.paiement){toast('Trop tard pour annuler');return}
     if(confirm('Annuler la commande #'+c.num+' ?'))cmdRef(d.id).update({statut:'annulee',ts_annul:SV.TIMESTAMP})},
@@ -570,9 +607,8 @@ const ACT={
   liberer(){db.ref(`${R}/jours/${S.day}/responsable`).remove()},
   async designer(){const l=$('#selResp').value;if(!l)return;const m=S.membres.find(x=>x.login===l);
     await db.ref(`${R}/jours/${S.day}/responsable`).set({login:m.login,nom:m.nom,ts:SV.TIMESTAMP})},
-  ouvrir(){db.ref(`${R}/jours/${S.day}`).update({ouvert:true,ouvertPar:S.user.login})},
+  ouvrir(){db.ref(`${R}/jours/${S.day}`).update({ouvert:true,banquet:false,ouvertPar:S.user.login})},
   fermer(){if(confirm('Fermer le bar ? Plus aucune commande ne sera possible.'))db.ref(`${R}/jours/${S.day}`).update({ouvert:false,responsable:null})},
-  relais(){const j=S.jour||{},a=(j.responsable||{}).nom||'le bénévole en place';if(confirm(a+' tient actuellement le bar. Voulez-vous reprendre le relais ? Les commandes arriveront alors sur votre téléphone.'))db.ref(`${R}/jours/${S.day}/responsable`).set({...ME(),ts:SV.TIMESTAMP}).then(()=>toast('Vous tenez maintenant le bar.'))},
   banquet(){db.ref(`${R}/jours/${S.day}/banquet`).set(!(S.jour&&S.jour.banquet))},
   addBen(){const l=$('#selBen').value;if(!l)return;const m=S.membres.find(x=>x.login===l);db.ref(`${R}/jours/${S.day}/benevoles/${l.replace(/[.#$\[\]\/]/g,'_')}`).set(m.nom).then(()=>{})},
   rmBen(d){db.ref(`${R}/jours/${S.day}/benevoles/${d.l}`).remove()},
@@ -595,19 +631,12 @@ const CHG={
 document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(!t)return;const f=ACT[t.dataset.act];if(f){e.preventDefault();f(t.dataset)}});
 document.addEventListener('change',e=>{const t=e.target.closest('[data-chg]');if(t&&CHG[t.dataset.chg])CHG[t.dataset.chg](t)});
 document.addEventListener('input',e=>{if(e.target.id==='guestName')S.guest=e.target.value});
-async function hashPw(login,pwd){try{const b=new TextEncoder().encode('lc|'+String(login).toUpperCase()+'|'+pwd);const d=await crypto.subtle.digest('SHA-256',b);return[...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){return null}}
-const telN=t=>{let d=String(t||'').replace(/\D/g,'');if(d.startsWith('0033'))d=d.slice(4);else if(d.startsWith('33')&&d.length>=11)d=d.slice(2);return d.replace(/^0/,'')};
-document.addEventListener('submit',async e=>{
+document.addEventListener('submit',e=>{
   if(e.target.id!=='fLogin')return;e.preventDefault();
-  const raw=$('#lg').value.trim(),l=norm(raw),p=$('#pw').value,tn=telN(raw);
-  let m=null;
-  for(const x of (S.membres||[])){
-    if(!(norm(x.login)===l||(x.pseudo&&norm(x.pseudo)===l)||(tn.length>=9&&telN(x.tel)===tn)))continue;
-    if(x.pwd!=null&&x.pwd===p){m=x;break}
-    if(x.pwdH){const h=await hashPw(x.login,p);if(h&&h===x.pwdH){m=x;break}}
-  }
+  const l=norm($('#lg').value.trim()),p=$('#pw').value;
+  const m=(S.membres||[]).find(x=>norm(x.login)===l&&x.pwd===p);
   if(!m){toast('Identifiant ou mot de passe incorrect');return}
-  S.user={login:m.login,nom:m.nom,role:m.role};saveSession();S.view='home';S.day=DL.day||todayStr();subscribe();render();
+  S.user={login:m.login,nom:m.nom,role:m.role};saveSession();S.view='home';S.day=todayStr();subscribe();render();
 });
 
 /* ---------- écran toujours allumé pour le bénévole du bar ---------- */
@@ -625,12 +654,11 @@ async function gardeEcran(){
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')gardeEcran()});
 
 /* ---------- démarrage ---------- */
-const DL=(()=>{const h=location.hash+location.search,j=/[#?&]jour=(\d{4}-\d{2}-\d{2})/.exec(h),v=/[#?&]vue=(\w+)/.exec(h);return{day:j?j[1]:null,vue:v?v[1]:null}})();
 (async function(){
   S.user=loadSession();
   render();
   await chargerMembres();
-  if(S.user){const m=(S.membres||[]).find(x=>x.login===S.user.login);if(m)S.user={login:m.login,nom:m.nom,role:m.role};if(DL.day)S.day=DL.day;if(DL.vue==='reglages'&&isStaff())S.view='reglages';subscribe()}
+  if(S.user){const m=(S.membres||[]).find(x=>x.login===S.user.login);if(m)S.user={login:m.login,nom:m.nom,role:m.role};subscribe()}
   render();
   setInterval(()=>{ // changement de jour après minuit
     if(S.user&&!isStaff()&&S.day!==todayStr())setDay(todayStr())},60000);
